@@ -943,7 +943,7 @@ if [[ "$INSTALL_FIRMWARE" == "true" ]]; then
     if echo "$GPU_INFO" | grep -qi nvidia; then
         echo -e "${GREEN}NVIDIA GPU detected. Adding NVIDIA packages...${NC}"
         PACMAN_PACKAGES+=(
-            nvidia nvidia-utils nvidia-settings
+            nvidia-utils nvidia-settings
             vulkan-icd-loader libvdpau opencl-nvidia
         )
     fi
