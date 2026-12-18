@@ -29,7 +29,7 @@ GRUB_THEME_TITLE=""
 GRUB_THEME_UNINSTALL=false
 
 # quickstartlinux repo
-QUICKSTART_REPO="https://github.com/NewTechDesign/quickstartlinux"
+QUICKSTART_REPO="https://github.com/MootComb/quickstartlinux"
 QUICKSTART_DIR="/tmp/quickstartlinux"
 
 # Helper: check if a command exists
