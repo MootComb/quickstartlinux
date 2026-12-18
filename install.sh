@@ -605,10 +605,11 @@ if [[ "$INSTALL_GNOME" == "true" || "$USE_GNOME" == "true" ]]; then
 
             # Ensure the repo is present BEFORE adding post-commands that rely on it
             if ensure_quickstartlinux_cloned; then
-                POST_COMMANDS+=("su - ${ACTIVE_USER} -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${ACTIVE_UID}/bus dconf load / < ${QUICKSTART_DIR}/gnome/restore/dconf-settings.ini'")
-                POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config && cp -a ${QUICKSTART_DIR}/gnome/restore/.config/gtk-3.0 ${ACTIVE_HOME}/.config/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/gtk-3.0")
+                POST_COMMANDS+=("su - ${ACTIVE_USER} -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${ACTIVE_UID}/bus dconf load / < ${QUICKSTART_DIR}/restore/dconf-settings.ini'")
+                POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config && cp -a ${QUICKSTART_DIR}/restore/.config/gtk-3.0 ${ACTIVE_HOME}/.config/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/gtk-3.0")
                 POST_COMMANDS+=("if [[ -f ${ACTIVE_HOME}/.config/gtk-3.0/bookmarks ]]; then sed -i 's/USER/${ACTIVE_USER}/g' ${ACTIVE_HOME}/.config/gtk-3.0/bookmarks; fi")
-                POST_COMMANDS+=("cp -a ${QUICKSTART_DIR}/gnome/restore/.local ${ACTIVE_HOME}/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.local")
+                POST_COMMANDS+=("cp -a ${QUICKSTART_DIR}/restore/.local ${ACTIVE_HOME}/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.local")
+                POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config/mozilla && cp -a ${QUICKSTART_DIR}/restore/.config/mozilla/. ${ACTIVE_HOME}/.config/mozilla/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/mozilla")
             else
                 echo -e "${RED}Warning: quickstartlinux clone failed. Skipping GNOME restore.${NC}"
             fi
@@ -632,7 +633,7 @@ if ask_question "Restore sudoers settings from quickstartlinux?" "Y"; then
     else
         if ensure_quickstartlinux_cloned; then
 
-            SUDOERS_SRC="${QUICKSTART_DIR}/gnome/restore/etc/sudoers"
+            SUDOERS_SRC="${QUICKSTART_DIR}/restore/etc/sudoers"
 
             if [[ ! -f "$SUDOERS_SRC" ]]; then
                 echo -e "${YELLOW}sudoers: template not found (${SUDOERS_SRC}), skipping${NC}"
@@ -641,9 +642,7 @@ if ask_question "Restore sudoers settings from quickstartlinux?" "Y"; then
                     echo -e "${YELLOW}sudoers: rule for '${ACTIVE_USER}' already present, skipping${NC}"
                 else
                     POST_COMMANDS+=("sed -i 's/USER/${ACTIVE_USER}/g' ${SUDOERS_SRC}")
-
                     POST_COMMANDS+=("install -m 0440 -o root -g root ${SUDOERS_SRC} /etc/sudoers.d/${ACTIVE_USER}")
-
                     POST_COMMANDS+=("visudo -cf /etc/sudoers.d/${ACTIVE_USER}")
                 fi
             fi

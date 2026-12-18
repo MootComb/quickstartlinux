@@ -1,0 +1,3 @@
+# PSM Certificate Override Settings file
+# This is a generated file!  Do not edit.
+192.168.1.100:443:	OID.2.16.840.1.101.3.4.2.1	E5:FF:CE:A0:7C:CE:61:94:81:10:03:78:11:76:76:1F:A2:F7:27:E3:00:EF:28:44:69:FE:75:29:58:09:4C:6F	
