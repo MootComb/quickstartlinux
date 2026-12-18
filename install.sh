@@ -842,6 +842,9 @@ if ask_question "Install all development and utility tools?" "Y"; then
 
         # Containers
         docker docker-compose
+
+        # Browser
+        firefox
     )
 
     # Enable docker
@@ -859,15 +862,13 @@ if ask_question "Install useful applications via Flatpak?" "Y"; then
         PACMAN_PACKAGES+=(flatpak)
     fi
 
-    POST_COMMANDS+=("flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo")
+    POST_COMMANDS+=("flatpak remotes --columns=name --no-headers | grep -qx flathub || flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo")
 
     FLATPAK_PACKAGES+=(
         com.mattjakeman.ExtensionManager
-        org.chromium.Chromium
         org.onlyoffice.desktopeditors
         org.localsend.localsend_app
         org.polymc.PolyMC
-        us.zoom.Zoom
     )
 fi
 
