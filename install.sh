@@ -60,10 +60,39 @@ ensure_root() {
     exit 1
 }
 
+# Helper: ensure a package is installed (via pacman if missing)
+ensure_package() {
+    local pkg
+    for pkg in "$@"; do
+        if pacman -Qi "$pkg" &>/dev/null; then
+            continue
+        fi
+
+        echo -e "${YELLOW}${pkg} not found — installing ${pkg}...${NC}"
+
+        if ! command_exists pacman; then
+            echo -e "${RED}Error: pacman not found, cannot install ${pkg}.${NC}" >&2
+            return 1
+        fi
+
+        pacman -S --noconfirm --needed "$pkg" || {
+            echo -e "${RED}Error: failed to install ${pkg}.${NC}" >&2
+            return 1
+        }
+    done
+
+    return 0
+}
+
 # Helper: ensure quickstartlinux is cloned (only once)
 ensure_quickstartlinux_cloned() {
     if [[ -d "$QUICKSTART_DIR/.git" ]]; then
         return 0
+    fi
+
+    if ! ensure_package git; then
+        echo -e "${RED}Error: git unavailable, cannot clone quickstartlinux.${NC}" >&2
+        return 1
     fi
 
     echo -e "${YELLOW}Cloning quickstartlinux...${NC}"
@@ -654,6 +683,21 @@ if ask_question "Restore sudoers settings from quickstartlinux?" "Y"; then
 fi
 
 # ============================================================
+# 2d. Install modified GNOME Console (kgx_paste_dialog_run removed)?
+# ============================================================
+if ask_question "Install modified GNOME Console (with kgx_paste_dialog_run removed)?" "Y"; then
+    PACMAN_PACKAGES+=(gnome-console)
+    POST_COMMANDS+=("curl -fsSL https://raw.githubusercontent.com/MootComb/console/main/install.sh | sh")
+fi
+
+# ============================================================
+# 2e. Install ntfs-autofix?
+# ============================================================
+if ask_question "Install ntfs-autofix?" "Y"; then
+    POST_COMMANDS+=("curl -fsSL -o /tmp/ntfs-autofix.sh https://raw.githubusercontent.com/MootComb/ntfs-autofix/main/ntfs-autofix.sh && ENABLE_NOTIFICATIONS=0 ENABLE_LOGGING=0 bash /tmp/ntfs-autofix.sh install")
+fi
+
+# ============================================================
 # 3. Install emoji & language fonts?
 # ============================================================
 if ask_question "Install emoji and language fonts?" "Y"; then
@@ -839,15 +883,17 @@ if ask_question "Install all development and utility tools?" "Y"; then
         git base-devel devtools fakeroot meson ninja pkgconfig glib2 libusb
         systemd-libs gdk-pixbuf2 cairo gcc
 
-        # Containers
-        docker docker-compose
-
         # Browser
         firefox
     )
+fi
 
-    # Enable docker
-    # POST_COMMANDS+=("systemctl enable --now docker")
+# ============================================================
+# 9b. Install and enable Docker?
+# ============================================================
+if ask_question "Install and enable Docker?" "N"; then
+    PACMAN_PACKAGES+=(docker docker-compose)
+    POST_COMMANDS+=("systemctl enable --now docker")
 fi
 
 # ============================================================
