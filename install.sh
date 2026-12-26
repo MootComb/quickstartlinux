@@ -1,26 +1,23 @@
 #!/usr/bin/env bash
 
-# Exit on error
-set -e
-
-# Color output
+# Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-# Arrays for package installation
+# Package lists
 PACMAN_PACKAGES=()
 FLATPAK_PACKAGES=()
 POST_COMMANDS=()
 
-# Flags
+# Feature flags
 INSTALL_FIRMWARE=false
 TUNE_GRUB=false
 FIX_GRUB_MENU=false
 CONFIGURE_ZRAM=false
 
-# GRUB theme
+# GRUB theme state
 GRUB_THEME_DIR="/usr/share/grub/themes"
 GRUB_THEME_SRC="/tmp/quickstartlinux/grub/themes"
 INSTALL_GRUB_THEME=false
@@ -28,16 +25,16 @@ GRUB_THEME_SELECTED=""
 GRUB_THEME_TITLE=""
 GRUB_THEME_UNINSTALL=false
 
-# quickstartlinux repo
+# Repo
 QUICKSTART_REPO="https://github.com/MootComb/quickstartlinux"
 QUICKSTART_DIR="/tmp/quickstartlinux"
 
-# Helper: check if a command exists
+# Check if a command exists
 command_exists() {
     command -v "$1" &>/dev/null
 }
 
-# Helper: ensure root privileges (auto-escalate via pkexec or sudo)
+# Ensure root privileges (auto-escalate)
 ensure_root() {
     if [[ "$(id -u)" -eq 0 ]]; then
         return 0
@@ -60,7 +57,7 @@ ensure_root() {
     exit 1
 }
 
-# Helper: ensure a package is installed (via pacman if missing)
+# Install a package via pacman if missing
 ensure_package() {
     local pkg
     for pkg in "$@"; do
@@ -84,7 +81,7 @@ ensure_package() {
     return 0
 }
 
-# Helper: ensure quickstartlinux is cloned (only once)
+# Clone quickstartlinux repo once
 ensure_quickstartlinux_cloned() {
     if [[ -d "$QUICKSTART_DIR/.git" ]]; then
         return 0
@@ -106,7 +103,7 @@ ensure_quickstartlinux_cloned() {
     return 1
 }
 
-# Helper: ask a yes/no question
+# Ask a yes/no question
 ask_question() {
     local prompt="$1"
     local default="$2"
@@ -133,12 +130,12 @@ ask_question() {
     [[ "$answer" =~ ^[Yy]$ ]]
 }
 
-# Helper: check if package is installed (pacman)
+# Check if package is installed (pacman)
 is_installed() {
     pacman -Qi "$1" &>/dev/null
 }
 
-# Helper: detect the active graphical user (name, UID, home)
+# Detect active graphical user (name, UID, home)
 detect_active_user() {
     ACTIVE_USER=""
     ACTIVE_UID=""
@@ -155,9 +152,9 @@ detect_active_user() {
         fi
 
         if [[ -n "$session_id" ]]; then
-            ACTIVE_UID=$(loginctl show-session "$session_id" -p UID --value 2>/dev/null || echo "")
+            ACTIVE_UID=$(loginctl show-session "$session_id" -p UID --value 2>/dev/null)
             if [[ -n "$ACTIVE_UID" ]]; then
-                ACTIVE_USER=$(id -nu "$ACTIVE_UID" 2>/dev/null || echo "")
+                ACTIVE_USER=$(id -nu "$ACTIVE_UID" 2>/dev/null)
             fi
         fi
     fi
@@ -165,7 +162,7 @@ detect_active_user() {
     if [[ -z "$ACTIVE_USER" ]]; then
         ACTIVE_USER=$(who | awk '{print $1}' | head -n1)
         if [[ -n "$ACTIVE_USER" ]]; then
-            ACTIVE_UID=$(id -u "$ACTIVE_USER" 2>/dev/null || echo "")
+            ACTIVE_UID=$(id -u "$ACTIVE_USER" 2>/dev/null)
         fi
     fi
 
@@ -177,7 +174,7 @@ detect_active_user() {
     fi
 }
 
-# Helper: detect the bootloader in use
+# Detect bootloader in use
 detect_bootloader() {
     if [[ -f /etc/default/grub ]]; then
         echo "grub"
@@ -200,7 +197,7 @@ detect_bootloader() {
     echo "unknown"
 }
 
-# Helper: set or update a GRUB variable in /etc/default/grub
+# Set or update a GRUB variable in /etc/default/grub
 set_grub_var() {
     local var="$1"
     local value="$2"
@@ -223,7 +220,7 @@ set_grub_var() {
     fi
 }
 
-# Helper: tune GRUB (/etc/default/grub only, no grub-mkconfig)
+# Tune GRUB: remove quiet, set loglevel=3, apply custom options
 tune_grub() {
     local FILE=/etc/default/grub
 
@@ -265,7 +262,7 @@ tune_grub() {
         | tr ' ' '\n' \
         | grep -vxE 'quiet|loglevel=[0-9]+' \
         | grep -v '^$' \
-        | tr '\n' ' ' || true)
+        | tr '\n' ' ')
     new="${new}loglevel=3"
     new="${new% }"
 
@@ -298,11 +295,11 @@ tune_grub() {
     echo -e "Before: ${YELLOW}$current${NC}"
     echo -e "After:  ${GREEN}$new${NC}"
     echo "Current line:"
-    grep '^GRUB_CMDLINE_LINUX_DEFAULT=' "$FILE" || true
+    grep '^GRUB_CMDLINE_LINUX_DEFAULT=' "$FILE"
 
     echo
     echo "Custom GRUB options:"
-    grep -E '^(GRUB_DISABLE_BOOTNEXT|GRUB_DISABLE_UEFI_FIRMWARE|GRUB_DISABLE_SUBMENU|GRUB_DISABLE_OS_PROBER|GRUB_GFXMODE|GRUB_TIMEOUT_STYLE)=' "$FILE" || true
+    grep -E '^(GRUB_DISABLE_BOOTNEXT|GRUB_DISABLE_UEFI_FIRMWARE|GRUB_DISABLE_SUBMENU|GRUB_DISABLE_OS_PROBER|GRUB_GFXMODE|GRUB_TIMEOUT_STYLE)=' "$FILE"
 
     if [[ "$DONE" -ne 1 ]]; then
         echo -e "${RED}GRUB tuning failed — skipping regeneration${NC}" >&2
@@ -315,7 +312,7 @@ tune_grub() {
     return 0
 }
 
-# Helper: fix GRUB menu to look like 'Arch Linux' / 'Windows'
+# Patch 10_linux and 30_os-prober to show "Arch Linux" / "Windows"
 fix_grub_menu() {
     local GRUB_D=/etc/grub.d
     local BACKUP=/tmp/grub-backup
@@ -323,7 +320,7 @@ fix_grub_menu() {
     local ts
     ts=$(date +%Y%m%d-%H%M%S)
 
-    echo -e "${GREEN}==> Step 1. Removing immutable attribute${NC}"
+    echo -e "${GREEN}Step 1. Removing immutable attribute${NC}"
     for f in "$GRUB_D/10_linux" "$GRUB_D/30_os-prober" \
              "$GRUB_D/31_efi_bootnext" "$GRUB_D/30_uefi-firmware"; do
         if [ -e "$f" ]; then
@@ -331,7 +328,7 @@ fix_grub_menu() {
         fi
     done
 
-    echo -e "${GREEN}==> Step 2. Backing up working scripts${NC}"
+    echo -e "${GREEN}Step 2. Backing up working scripts${NC}"
     if [ -f "$GRUB_D/10_linux" ]; then
         cp -a "$GRUB_D/10_linux" "$BACKUP/10_linux.$ts"
         echo "    backup: $BACKUP/10_linux.$ts"
@@ -341,7 +338,7 @@ fix_grub_menu() {
         echo "    backup: $BACKUP/30_os-prober.$ts"
     fi
 
-    echo -e "${GREEN}==> Step 3. Patching 10_linux${NC}"
+    echo -e "${GREEN}Step 3. Patching 10_linux${NC}"
     if [ -f "$GRUB_D/10_linux" ]; then
         if grep -q '^  linux_entry "${OS}" "${version}" advanced' "$GRUB_D/10_linux"; then
             awk '
@@ -376,7 +373,7 @@ fix_grub_menu() {
         echo -e "${YELLOW}    SKIP: 10_linux not found${NC}"
     fi
 
-    echo -e "${GREEN}==> Step 4. Patching 30_os-prober${NC}"
+    echo -e "${GREEN}Step 4. Patching 30_os-prober${NC}"
     if [ -f "$GRUB_D/30_os-prober" ]; then
         if grep -q 'LONGNAME="Windows"' "$GRUB_D/30_os-prober"; then
             echo "    ok: already patched, skipping"
@@ -409,32 +406,32 @@ EOF
         echo -e "${YELLOW}    SKIP: 30_os-prober not found${NC}"
     fi
 
-    echo -e "${GREEN}==> Step 5. Syntax check (sh -n)${NC}"
+    echo -e "${GREEN}Step 5. Syntax check (sh -n)${NC}"
     [ -f "$GRUB_D/10_linux" ]     && sh -n "$GRUB_D/10_linux"     && echo "    10_linux: ok"
     [ -f "$GRUB_D/30_os-prober" ] && sh -n "$GRUB_D/30_os-prober" && echo "    30_os-prober: ok"
 
-    echo -e "${GREEN}==> Step 6. Setting immutable attribute${NC}"
+    echo -e "${GREEN}Step 6. Setting immutable attribute${NC}"
     [ -f "$GRUB_D/10_linux" ]     && chattr +i "$GRUB_D/10_linux"     && echo "    ok: 10_linux protected (chattr +i)"
     [ -f "$GRUB_D/30_os-prober" ] && chattr +i "$GRUB_D/30_os-prober" && echo "    ok: 30_os-prober protected (chattr +i)"
 
     echo
-    echo -e "${GREEN}==> Files patched:${NC}"
+    echo -e "${GREEN}Files patched:${NC}"
     echo "    10_linux, 30_os-prober"
     echo "    Backups in: $BACKUP"
     echo "    (grub.cfg will be regenerated once, later)"
     return 0
 }
 
-# Helper: regenerate grub.cfg exactly once
+# Regenerate grub.cfg exactly once
 regenerate_grub_cfg() {
     local GRUB_CFG
-    GRUB_CFG="$(find /boot -name grub.cfg -print -quit 2>/dev/null || true)"
+    GRUB_CFG="$(find /boot -name grub.cfg -print -quit 2>/dev/null)"
     if [[ -z "$GRUB_CFG" ]]; then
         GRUB_CFG=/boot/grub/grub.cfg
     fi
 
     echo
-    echo -e "${GREEN}>>> Regenerating GRUB configuration (single run)...${NC}"
+    echo -e "${GREEN}Regenerating GRUB configuration (single run)...${NC}"
 
     if grub-mkconfig -o "$GRUB_CFG"; then
         echo -e "${GREEN}GRUB configuration regenerated: $GRUB_CFG${NC}"
@@ -444,16 +441,12 @@ regenerate_grub_cfg() {
     fi
 
     echo
-    echo -e "${GREEN}==> Menu entries:${NC}"
-    grep -n '^menuentry\|^submenu' "$GRUB_CFG" || true
+    echo -e "${GREEN}Menu entries:${NC}"
+    grep -n '^menuentry\|^submenu' "$GRUB_CFG"
     return 0
 }
 
-# ------------------------------------------------------------------
-# GRUB theme helpers
-# ------------------------------------------------------------------
-
-# Helper: list all theme directories under $GRUB_THEME_SRC
+# List theme directories under a given source
 list_grub_themes() {
     local src="$1"
     if [[ ! -d "$src" ]]; then
@@ -462,14 +455,14 @@ list_grub_themes() {
     find "$src" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
 }
 
-# Helper: is any theme currently installed?
+# Check whether any GRUB theme is currently configured
 is_grub_theme_installed() {
     local theme_line
-    theme_line=$(grep -E '^GRUB_THEME=' /etc/default/grub 2>/dev/null || true)
+    theme_line=$(grep -E '^GRUB_THEME=' /etc/default/grub 2>/dev/null)
     [[ -n "$theme_line" ]]
 }
 
-# Helper: get currently installed theme directory (or empty)
+# Return the installed theme directory, or empty
 get_installed_grub_theme() {
     local theme_path
     theme_path=$(sed -nE 's/^GRUB_THEME="?([^"]+)"?$/\1/p' /etc/default/grub 2>/dev/null | head -n1)
@@ -478,7 +471,7 @@ get_installed_grub_theme() {
     fi
 }
 
-# Helper: install a GRUB theme
+# Install a GRUB theme and set its title
 install_grub_theme() {
     local src="$1"
     local title="$2"
@@ -492,7 +485,7 @@ install_grub_theme() {
     theme_name=$(basename "$src")
     local dst="${GRUB_THEME_DIR}/${theme_name}"
 
-    echo -e "${GREEN}>>> Installing GRUB theme: ${theme_name}${NC}"
+    echo -e "${GREEN}Installing GRUB theme: ${theme_name}${NC}"
 
     mkdir -p "$GRUB_THEME_DIR"
 
@@ -534,7 +527,7 @@ install_grub_theme() {
         echo -e "${RED}    theme.txt not found in ${dst} — theme may not work${NC}" >&2
     fi
 
-    cp -an /etc/default/grub /etc/default/grub.bak 2>/dev/null || true
+    cp -an /etc/default/grub /etc/default/grub.bak 2>/dev/null
 
     if grep -q '^GRUB_THEME=' /etc/default/grub; then
         sed -i '/^GRUB_THEME=/d' /etc/default/grub
@@ -551,9 +544,9 @@ install_grub_theme() {
     return 0
 }
 
-# Helper: uninstall the current GRUB theme
+# Remove the currently installed GRUB theme
 uninstall_grub_theme() {
-    echo -e "${GREEN}>>> Uninstalling GRUB theme...${NC}"
+    echo -e "${GREEN}Uninstalling GRUB theme...${NC}"
 
     local installed_dir
     installed_dir=$(get_installed_grub_theme)
@@ -565,24 +558,19 @@ uninstall_grub_theme() {
         echo -e "${YELLOW}    no installed theme directory found, skipping removal${NC}"
     fi
 
-    cp -an /etc/default/grub /etc/default/grub.bak 2>/dev/null || true
+    cp -an /etc/default/grub /etc/default/grub.bak 2>/dev/null
     sed -i '/^GRUB_THEME=/d' /etc/default/grub
     echo -e "${GREEN}    GRUB_THEME removed from /etc/default/grub${NC}"
     return 0
 }
 
-# ============================================================
-echo -e "${GREEN}=== Arch Linux Setup Script ===${NC}"
+# Main
+echo -e "${GREEN}Arch Linux Setup Script${NC}"
 echo
 
-# ============================================================
-# Ensure root privileges (auto-escalate)
-# ============================================================
 ensure_root "$@"
 
-# ============================================================
-# 0. Use all defaults?
-# ============================================================
+# Ask whether to use all defaults
 USE_DEFAULTS=false
 if ask_question "Use all default settings?" "Y"; then
     USE_DEFAULTS=true
@@ -590,9 +578,7 @@ if ask_question "Use all default settings?" "Y"; then
 fi
 echo
 
-# ============================================================
-# 1. Install GNOME?
-# ============================================================
+# GNOME installation
 INSTALL_GNOME=false
 if ask_question "Install GNOME?" "N"; then
     INSTALL_GNOME=true
@@ -600,9 +586,7 @@ if ask_question "Install GNOME?" "N"; then
     POST_COMMANDS+=("systemctl enable --now gdm")
 fi
 
-# ============================================================
-# 2. Are you using GNOME?
-# ============================================================
+# GNOME usage and appearance
 USE_GNOME=false
 if ask_question "Are you using GNOME?" "Y"; then
     USE_GNOME=true
@@ -617,9 +601,7 @@ if ask_question "Are you using GNOME?" "Y"; then
     fi
 fi
 
-# ============================================================
-# 2b. Restore GNOME settings?
-# ============================================================
+# Restore GNOME settings from repo
 if [[ "$INSTALL_GNOME" == "true" || "$USE_GNOME" == "true" ]]; then
     if ask_question "Restore GNOME settings from quickstartlinux?" "Y"; then
 
@@ -632,7 +614,6 @@ if [[ "$INSTALL_GNOME" == "true" || "$USE_GNOME" == "true" ]]; then
         else
             echo -e "${GREEN}Restoring GNOME settings for user: ${ACTIVE_USER} (UID ${ACTIVE_UID})${NC}"
 
-            # Ensure the repo is present BEFORE adding post-commands that rely on it
             if ensure_quickstartlinux_cloned; then
                 POST_COMMANDS+=("su - ${ACTIVE_USER} -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${ACTIVE_UID}/bus dconf load / < ${QUICKSTART_DIR}/restore/dconf-settings.ini'")
                 POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config && cp -a ${QUICKSTART_DIR}/restore/.config/gtk-3.0 ${ACTIVE_HOME}/.config/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/gtk-3.0")
@@ -646,9 +627,7 @@ if [[ "$INSTALL_GNOME" == "true" || "$USE_GNOME" == "true" ]]; then
     fi
 fi
 
-# ============================================================
-# 2c. Restore sudoers settings?
-# ============================================================
+# Restore sudoers settings
 RESTORE_SUDOERS=false
 if ask_question "Restore sudoers settings from quickstartlinux?" "Y"; then
     RESTORE_SUDOERS=true
@@ -682,74 +661,51 @@ if ask_question "Restore sudoers settings from quickstartlinux?" "Y"; then
     fi
 fi
 
-# ============================================================
-# 2d. Install modified GNOME Console (kgx_paste_dialog_run removed)?
-# ============================================================
+# Modified GNOME Console
 if ask_question "Install modified GNOME Console (with kgx_paste_dialog_run removed)?" "Y"; then
     PACMAN_PACKAGES+=(gnome-console)
     POST_COMMANDS+=("curl -fsSL https://raw.githubusercontent.com/MootComb/console/main/install.sh | sh")
 fi
 
-# ============================================================
-# 2e. Install ntfs-autofix?
-# ============================================================
+# ntfs-autofix
 if ask_question "Install ntfs-autofix?" "Y"; then
     POST_COMMANDS+=("curl -fsSL -o /tmp/ntfs-autofix.sh https://raw.githubusercontent.com/MootComb/ntfs-autofix/main/ntfs-autofix.sh && ENABLE_NOTIFICATIONS=0 ENABLE_LOGGING=0 bash /tmp/ntfs-autofix.sh install")
 fi
 
-# ============================================================
-# 3. Install emoji & language fonts?
-# ============================================================
+# Fonts
 if ask_question "Install emoji and language fonts?" "Y"; then
     PACMAN_PACKAGES+=(ttf-dejavu ttf-liberation ttf-arphic-ukai ttf-arphic-uming ttf-sazanami noto-fonts noto-fonts-emoji noto-fonts-cjk)
 fi
 
-# ============================================================
-# 4. Enable Bluetooth?
-# ============================================================
+# Bluetooth
 if ask_question "Enable Bluetooth?" "Y"; then
     POST_COMMANDS+=("systemctl enable --now bluetooth")
 fi
 
-# ============================================================
-# 5. Set locale?
-# ============================================================
+# Locale and console font
 if ask_question "Set locale to ru_RU.UTF-8?" "Y"; then
     PACMAN_PACKAGES+=(kbd)
 
-    # 1. Uncomment ru_RU.UTF-8 (and en_US.UTF-8 as fallback) in /etc/locale.gen
     POST_COMMANDS+=("if [[ -f /etc/locale.gen ]]; then sed -i -E 's/^#\\s*(ru_RU\\.UTF-8\\s+UTF-8)/\\1/' /etc/locale.gen; sed -i -E 's/^#\\s*(en_US\\.UTF-8\\s+UTF-8)/\\1/' /etc/locale.gen; fi")
-
-    # 2. Generate locales
     POST_COMMANDS+=("locale-gen")
-
-    # 3. Set system locale
     POST_COMMANDS+=("localectl set-locale LANG=ru_RU.UTF-8")
-
-    # 4. (optional) Show result
-    POST_COMMANDS+=("localectl status || true")
-
-    # 5. Cyrillic console font for TTY
+    POST_COMMANDS+=("localectl status")
     POST_COMMANDS+=("if grep -q '^FONT=' /etc/vconsole.conf 2>/dev/null; then sed -i 's|^FONT=.*|FONT=UniCyrExt_8x16|' /etc/vconsole.conf; else echo 'FONT=UniCyrExt_8x16' >> /etc/vconsole.conf; fi")
-    POST_COMMANDS+=("setfont UniCyrExt_8x16 2>/dev/null || true")
-    POST_COMMANDS+=("systemctl restart systemd-vconsole-setup || true")
+    POST_COMMANDS+=("setfont UniCyrExt_8x16")
+    POST_COMMANDS+=("systemctl restart systemd-vconsole-setup")
 fi
 
-# ============================================================
-# 6. Configure zram (compressed swap in RAM)?
-# ============================================================
+# zram
 if ask_question "Configure zram (compressed swap in RAM)?" "Y"; then
     CONFIGURE_ZRAM=true
     PACMAN_PACKAGES+=(zram-generator)
     POST_COMMANDS+=("echo '[zram0]' > /etc/systemd/zram-generator.conf")
     POST_COMMANDS+=("systemctl daemon-reload")
-    POST_COMMANDS+=("systemctl start systemd-zram-setup@zram0.service || true")
-    POST_COMMANDS+=("swapon --show || true")
+    POST_COMMANDS+=("systemctl start systemd-zram-setup@zram0.service")
+    POST_COMMANDS+=("swapon --show")
 fi
 
-# ============================================================
-# 7. Speed up boot? (auto-detect bootloader)
-# ============================================================
+# Bootloader detection and boot speed
 BOOTLOADER="$(detect_bootloader)"
 echo -e "${GREEN}Detected bootloader: ${YELLOW}${BOOTLOADER}${NC}"
 echo
@@ -770,9 +726,7 @@ case "$BOOTLOADER" in
         ;;
 esac
 
-# ============================================================
-# 8. GRUB theme (only for GRUB)
-# ============================================================
+# GRUB theme selection
 if [[ "$BOOTLOADER" == "grub" ]]; then
 
     if is_grub_theme_installed; then
@@ -796,7 +750,7 @@ if [[ "$BOOTLOADER" == "grub" ]]; then
         fi
 
         if [[ -d "$GRUB_THEME_SRC" ]]; then
-            mapfile -t AVAILABLE_THEMES < <(list_grub_themes "$GRUB_THEME_SRC" || true)
+            mapfile -t AVAILABLE_THEMES < <(list_grub_themes "$GRUB_THEME_SRC")
 
             if [[ ${#AVAILABLE_THEMES[@]} -eq 0 ]]; then
                 echo -e "${YELLOW}No themes found in ${GRUB_THEME_SRC} — skipping.${NC}"
@@ -849,56 +803,31 @@ if [[ "$BOOTLOADER" == "grub" ]]; then
     fi
 fi
 
-# ============================================================
-# 9. Install dev & utility tools?
-# ============================================================
+# Development and utility tools
 if ask_question "Install all development and utility tools?" "Y"; then
     PACMAN_PACKAGES+=(
-        # Base tools
         pacman-contrib htop btop
-
-        # Filesystems
         btrfs-progs xfsprogs f2fs-tools exfatprogs udftools ntfs-3g ntfsprogs
         dosfstools e2fsprogs cryptsetup
-
-        # Forensics / embedded
         binwalk squashfs-tools mtd-utils uboot-tools udisks2 usbutils
-
-        # GVFS / FUSE
         gvfs fuse2 fuse3
-
-        # Crypto / SSL
         openssl nss
-
-        # Android
         android-tools scrcpy
-
-        # Misc
         jhead pixman
-
-        # Xorg
-        xorg-xrandr # jdk8-openjdk jre8-openjdk jre8-openjdk-headless jdk-openjdk 
-
-        # Build tools
+        xorg-xrandr
         git base-devel devtools fakeroot meson ninja pkgconfig glib2 libusb
         systemd-libs gdk-pixbuf2 cairo gcc
-
-        # Browser
         firefox
     )
 fi
 
-# ============================================================
-# 9b. Install and enable Docker?
-# ============================================================
+# Docker
 if ask_question "Install and enable Docker?" "N"; then
     PACMAN_PACKAGES+=(docker docker-compose)
     POST_COMMANDS+=("systemctl enable --now docker")
 fi
 
-# ============================================================
-# 10. Install useful apps (Flatpak)?
-# ============================================================
+# Flatpak applications
 INSTALL_FLATPAK=false
 if ask_question "Install useful applications via Flatpak?" "Y"; then
     INSTALL_FLATPAK=true
@@ -917,16 +846,12 @@ if ask_question "Install useful applications via Flatpak?" "Y"; then
     )
 fi
 
-# ============================================================
-# 11. Install firmware (auto-detect CPU & GPU)?
-# ============================================================
+# Firmware
 if ask_question "Install firmware for your CPU/GPU?" "Y"; then
     INSTALL_FIRMWARE=true
 fi
 
-# ============================================================
-# 12. Install a virtual machine?
-# ============================================================
+# Virtual machine
 if ask_question "Do you want to install a virtual machine?" "N"; then
     echo -e "${YELLOW}Choose VM type:${NC}"
     echo "  1) VirtualBox"
@@ -956,12 +881,10 @@ if ask_question "Do you want to install a virtual machine?" "N"; then
     esac
 fi
 
-# ============================================================
-# 13. DETECT CPU & GPU
-# ============================================================
+# CPU and GPU detection
 if [[ "$INSTALL_FIRMWARE" == "true" ]]; then
     echo
-    echo -e "${GREEN}>>> Detecting CPU and GPU...${NC}"
+    echo -e "${GREEN}Detecting CPU and GPU...${NC}"
 
     PACMAN_PACKAGES+=(
         pipewire pipewire-alsa pipewire-pulse wireplumber alsa-utils
@@ -969,7 +892,7 @@ if [[ "$INSTALL_FIRMWARE" == "true" ]]; then
     )
 
     CPU_VENDOR=$(grep -m1 'vendor_id' /proc/cpuinfo | awk '{print $3}')
-    GPU_INFO=$(lspci 2>/dev/null | grep -Ei 'vga|3d|display' || true)
+    GPU_INFO=$(lspci 2>/dev/null | grep -Ei 'vga|3d|display')
 
     if [[ "$CPU_VENDOR" == "GenuineIntel" ]]; then
         echo -e "${GREEN}Intel CPU detected. Adding Intel packages...${NC}"
@@ -1002,11 +925,9 @@ if [[ "$INSTALL_FIRMWARE" == "true" ]]; then
     fi
 fi
 
-# ============================================================
-# SUMMARY
-# ============================================================
+# Summary
 echo
-echo -e "${GREEN}=== Summary ===${NC}"
+echo -e "${GREEN}Summary${NC}"
 echo
 echo -e "${YELLOW}Pacman packages to install:${NC}"
 if [[ ${#PACMAN_PACKAGES[@]} -gt 0 ]]; then
@@ -1066,23 +987,19 @@ if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
     exit 0
 fi
 
-# ============================================================
-# INSTALL PACMAN PACKAGES
-# ============================================================
+# Install pacman packages
 if [[ ${#PACMAN_PACKAGES[@]} -gt 0 ]]; then
     echo
-    echo -e "${GREEN}>>> Installing pacman packages...${NC}"
+    echo -e "${GREEN}Installing pacman packages...${NC}"
     UNIQUE_PACMAN=($(printf '%s\n' "${PACMAN_PACKAGES[@]}" | awk '!seen[$0]++'))
     pacman -S --noconfirm --needed "${UNIQUE_PACMAN[@]}"
 fi
 
-# ============================================================
-# TUNE GRUB (only edits /etc/default/grub)
-# ============================================================
+# Apply GRUB changes
 GRUB_CHANGED=false
 if [[ "$TUNE_GRUB" == "true" ]]; then
     echo
-    echo -e "${GREEN}>>> Tuning GRUB...${NC}"
+    echo -e "${GREEN}Tuning GRUB...${NC}"
     if tune_grub; then
         GRUB_CHANGED=true
     else
@@ -1090,12 +1007,9 @@ if [[ "$TUNE_GRUB" == "true" ]]; then
     fi
 fi
 
-# ============================================================
-# FIX GRUB MENU (only patches /etc/grub.d/*)
-# ============================================================
 if [[ "$FIX_GRUB_MENU" == "true" ]]; then
     echo
-    echo -e "${GREEN}>>> Fixing GRUB menu (Arch Linux / Windows)...${NC}"
+    echo -e "${GREEN}Fixing GRUB menu (Arch Linux / Windows)...${NC}"
     if fix_grub_menu; then
         GRUB_CHANGED=true
     else
@@ -1103,9 +1017,6 @@ if [[ "$FIX_GRUB_MENU" == "true" ]]; then
     fi
 fi
 
-# ============================================================
-# INSTALL / UNINSTALL GRUB THEME
-# ============================================================
 if [[ "$GRUB_THEME_UNINSTALL" == "true" ]]; then
     if uninstall_grub_theme; then
         GRUB_CHANGED=true
@@ -1120,40 +1031,32 @@ elif [[ "$INSTALL_GRUB_THEME" == "true" && -n "$GRUB_THEME_SELECTED" ]]; then
     fi
 fi
 
-# ============================================================
-# REGENERATE GRUB CONFIG (exactly once)
-# ============================================================
+# Regenerate grub.cfg once if anything changed
 if [[ "$GRUB_CHANGED" == "true" ]]; then
     regenerate_grub_cfg || echo -e "${RED}Warning: grub-mkconfig failed.${NC}"
 fi
 
-# ============================================================
-# RUN POST-INSTALL COMMANDS
-# ============================================================
+# Run post-install commands
 if [[ ${#POST_COMMANDS[@]} -gt 0 ]]; then
     echo
-    echo -e "${GREEN}>>> Running post-install commands...${NC}"
+    echo -e "${GREEN}Running post-install commands...${NC}"
     for cmd in "${POST_COMMANDS[@]}"; do
         echo -e "${YELLOW}Running: ${cmd}${NC}"
         eval "$cmd" || echo -e "${RED}Warning: command failed: ${cmd}${NC}"
     done
 fi
 
-# ============================================================
-# INSTALL FLATPAK PACKAGES
-# ============================================================
+# Install Flatpak packages
 if [[ ${#FLATPAK_PACKAGES[@]} -gt 0 ]]; then
     echo
-    echo -e "${GREEN}>>> Installing Flatpak packages...${NC}"
+    echo -e "${GREEN}Installing Flatpak packages...${NC}"
     flatpak install --system -y flathub "${FLATPAK_PACKAGES[@]}"
 fi
 
-# ============================================================
-# CLEANUP
-# ============================================================
+# Cleanup temp repo
 if [[ -d "$QUICKSTART_DIR" ]]; then
     rm -rf "$QUICKSTART_DIR"
 fi
 
 echo
-echo -e "${GREEN}=== Done! ===${NC}"
+echo -e "${GREEN}Done!${NC}"
