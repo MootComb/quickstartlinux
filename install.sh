@@ -615,6 +615,12 @@ if [[ "$INSTALL_GNOME" == "true" || "$USE_GNOME" == "true" ]]; then
             echo -e "${GREEN}Restoring GNOME settings for user: ${ACTIVE_USER} (UID ${ACTIVE_UID})${NC}"
 
             if ensure_quickstartlinux_cloned; then
+
+                # Replace DEVICE_NAME placeholder with real hostname before loading
+                if [[ -f "${QUICKSTART_DIR}/restore/dconf-settings.ini" ]]; then
+                    sed -i "s/DEVICE_NAME/$(hostname)/g" "${QUICKSTART_DIR}/restore/dconf-settings.ini"
+                fi
+
                 POST_COMMANDS+=("su - ${ACTIVE_USER} -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${ACTIVE_UID}/bus dconf load / < ${QUICKSTART_DIR}/restore/dconf-settings.ini'")
                 POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config && cp -a ${QUICKSTART_DIR}/restore/.config/gtk-3.0 ${ACTIVE_HOME}/.config/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/gtk-3.0")
                 POST_COMMANDS+=("if [[ -f ${ACTIVE_HOME}/.config/gtk-3.0/bookmarks ]]; then sed -i 's/USER/${ACTIVE_USER}/g' ${ACTIVE_HOME}/.config/gtk-3.0/bookmarks; fi")
