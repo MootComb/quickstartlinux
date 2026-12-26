@@ -907,7 +907,7 @@ if ask_question "Install useful applications via Flatpak?" "Y"; then
         PACMAN_PACKAGES+=(flatpak)
     fi
 
-    POST_COMMANDS+=("flatpak remotes --columns=name --no-headers | grep -qx flathub || flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo")
+    POST_COMMANDS+=("flatpak remotes --columns=name | grep -qx flathub || flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo")
 
     FLATPAK_PACKAGES+=(
         com.mattjakeman.ExtensionManager
