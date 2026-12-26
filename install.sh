@@ -815,7 +815,7 @@ if ask_question "Install all development and utility tools?" "Y"; then
         android-tools scrcpy
         jhead pixman
         xorg-xrandr
-        git base-devel devtools fakeroot meson ninja pkgconfig glib2 libusb
+        base-devel devtools fakeroot meson ninja pkgconfig glib2 libusb
         systemd-libs gdk-pixbuf2 cairo gcc
         firefox
     )
