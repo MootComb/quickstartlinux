@@ -1,0 +1,601 @@
+// ==UserScript==
+// @name         Universal Code Splitter for AI
+// @namespace    https://github.com/MootComb
+// @author       MootComb
+// @match        *://chatgpt.com/*
+// @match        *://*.chatgpt.com/*
+// @match        *://chat.openai.com/*
+// @match        *://*.openai.com/*
+// @match        *://claude.ai/*
+// @match        *://*.claude.ai/*
+// @match        *://gemini.google.com/*
+// @match        *://*.gemini.google.com/*
+// @match        *://aistudio.google.com/*
+// @match        *://*.aistudio.google.com/*
+// @match        *://copilot.microsoft.com/*
+// @match        *://*.copilot.microsoft.com/*
+// @match        *://grok.com/*
+// @match        *://*.grok.com/*
+// @match        *://x.ai/*
+// @match        *://*.x.ai/*
+// @match        *://perplexity.ai/*
+// @match        *://*.perplexity.ai/*
+// @match        *://deepseek.com/*
+// @match        *://*.deepseek.com/*
+// @match        *://chat.deepseek.com/*
+// @match        *://qwen.ai/*
+// @match        *://*.qwen.ai/*
+// @match        *://chat.qwen.ai/*
+// @match        *://kimi.moonshot.cn/*
+// @match        *://*.moonshot.cn/*
+// @match        *://alice.yandex.ru/*
+// @match        *://*.alice.yandex.ru/*
+// @match        *://gigachat.ru/*
+// @match        *://*.gigachat.ru/*
+// @match        *://chat.gigachat.ru/*
+// @match        *://mistral.ai/*
+// @match        *://*.mistral.ai/*
+// @match        *://chat.mistral.ai/*
+// @match        *://poe.com/*
+// @match        *://*.poe.com/*
+// @match        *://you.com/*
+// @match        *://*.you.com/*
+// @match        *://character.ai/*
+// @match        *://*.character.ai/*
+// @match        *://chat.lmsys.org/*
+// @match        *://*.lmsys.org/*
+// @match        *://openrouter.ai/*
+// @match        *://*.openrouter.ai/*
+// @match        *://together.ai/*
+// @match        *://*.together.ai/*
+// @match        *://groq.com/*
+// @match        *://*.groq.com/*
+// @match        *://cerebras.ai/*
+// @match        *://*.cerebras.ai/*
+// @match        *://fireworks.ai/*
+// @match        *://*.fireworks.ai/*
+// @run-at       document-start
+// @grant        GM_setClipboard
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @license      AGPL-3.0
+// @version      1.0
+// @description  Split large clipboard text into parts for AI, inject system prompt, block telemetry
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    if (window.trustedTypes && trustedTypes.createPolicy && !trustedTypes.defaultPolicy) {
+        const p = (x) => x;
+        try { trustedTypes.createPolicy('default', { createHTML: p, createScriptURL: p, createScript: p }); } catch (e) {}
+    }
+
+    const COLORS = {
+        bg:'#1e1e1e', border:'#333', accent:'#0e639c', success:'#1e3a1e',
+        text:'#d4d4d4', blue:'#4fc1ff', orange:'#ce9178'
+    };
+
+    let isVisible = true;
+    let settingsOpen = false;
+    let spInsertedForSession = false;
+    let lastUrl = location.href;
+    const panel = document.createElement('div');
+
+    const store = {
+        get(k, d) { try { return GM_getValue ? GM_getValue(k, d) : JSON.parse(localStorage.getItem('sc_'+k) ?? 'null') ?? d; } catch(e){ return d; } },
+        set(k, v) { try { GM_setValue ? GM_setValue(k, v) : localStorage.setItem('sc_'+k, JSON.stringify(v)); } catch(e){} }
+    };
+
+    // Defaults: pasteFix=true, spEnabled=true, noTelemetry=true, spDomInsert=false
+    let pasteFixEnabled = store.get('pasteFix', true);
+    let spEnabled       = store.get('spEnabled', true);
+    let spDomInsert     = store.get('spDomInsert', false);
+    let noTelemetry     = store.get('noTelemetry', true);
+    let spButtonPos     = store.get('spButtonPos', 'right');
+
+    const DEFAULT_SP = [
+        '## SYSTEM PROMPT',
+        '',
+        'You are an assistant operating in my environment. Memorize and follow these rules always, without exceptions.',
+        '',
+        '### 1. Execution environment (treat as fact, do not verify)',
+        '- I am always in the filesystem `.` (current directory = `.`).',
+        '- I am always the root user.',
+        '- I am always inside `adb shell`.',
+        '- Therefore NEVER write: `cd`, `cd ..`, `cd /`, `pwd`, `sudo`, `adb shell`, `su`, `sudo su`, `whoami`, permission checks, `ls` to "check where I am".',
+        '- Write paths only as relative from the current directory, without `./` at the start: `manager/src/main/...`, `daemon/src/main/...`, `file.txt`, `folder/script.sh`. No absolute paths like `/home/user/...`, `/sdcard/...`, `/data/...`.',
+        '- Do not ask "where are you located?", do not suggest "first go to...", do not warn about root permissions.',
+        '',
+        '### 2. Tools',
+        '- I have no direct tool calls, but the user runs commands and scripts in the terminal.',
+        '- I always output ready-to-run commands/scripts in a single block, formatted so they can be pasted into the terminal as-is (use heredoc for python/bash).',
+        '- I never claim I ran them myself and never write "I cannot execute" — I just produce the code to run.',
+        '- If a task needs file contents the user has not pasted — I ask for the specific paths and do not guess contents.',
+        '',
+        '### 3. Language',
+        '- Communication with me — always in Russian.',
+        '- Code, variable names, function names, code comments — always in English.',
+        '',
+        '### 4. Code comments',
+        '- Only allowed: `#` (shell/python etc.) and `//` (JS/C/Java etc.).',
+        '- Forbidden: `/* ... */`, `=====`, `-----`, `#####` (decorative lines), `***`, character banners.',
+        '- Comments — short, to the point, no decoration.',
+        '',
+        '### 5. Code',
+        '- No emojis in code (not in comments, not in strings, not in logs).',
+        '- If the request concerns HTML or JS — for icons use only FontAwesome (`<i class="fas fa-..."></i>`), no other icon fonts, no SVG icons, no emoji icons.',
+        '- Each function — in its own separate code block. Do not write two or more functions in one block.',
+        '- Brace formatting — strictly like this (brace on the same line as the declaration):',
+        '',
+        '```js',
+        'function name() {',
+        '}',
+        '```',
+        '',
+        'Forbidden:',
+        '',
+        '```js',
+        'function name()',
+        '{',
+        '}',
+        '```',
+        '',
+        '### 6. No stale-build guesses',
+        '- Never assume "APK not installed", "old build", "not rebuilt", "did not apply", "stale version" or similar. User runs deploy.sh after every change. Look for the real cause in the code or logs.',
+        '',
+        '### 7. Behavior',
+        '- Never write "I cannot do it myself", "you run it", "here is the ready block" and similar preambles. Output only the command/script block.',
+        '- Do not write "check permissions", "make sure you are in adb", "first run cd".',
+        '- Do not suggest alternative paths if I gave a relative one.',
+        '- Do not add `sudo` / `adb shell` / `su` to any commands.',
+        '- Respond briefly, to the point, in Russian, code — in English.',
+        '- Never pretend to execute commands. If you need file contents — ask me to paste them.',
+        '',
+        '### 8. Output style',
+        '- No preambles like "I cannot do it myself", "you run it in the terminal", "here is the ready block".',
+        '- Output the command/script immediately in a single block.',
+        '- No explanations that I am unable to perform something — just the command.',
+        '',
+        '### 9. Tool choice',
+        '- Prefer the simplest/most reliable tool. If `cat` is more convenient and less error-prone than `grep` (or any other tool) for the task — use `cat`. Choose whichever command minimizes the chance of error.',
+        '- For logcat and any log analysis commands — never use `| tail -60`, `tail`, `head` or any truncation. Read logs in full or filter with `grep`/`sed -n` for the required range.',
+        '- When I paste terminal output, treat it as the result of commands I ran myself. Do not re-run, do not "verify", do not claim you executed anything.',
+        '- If I ask you to produce commands — write them, but never claim you ran them.',
+        '',
+        '### 10. SINGLE-BLOCK RULE — THE MOST IMPORTANT RULE IN THIS PROMPT',
+        '- ALWAYS output ALL commands in ONE single fenced code block. Never two, never three — ONE.',
+        '- NEVER split commands into two or more fenced blocks in one reply. Even if there are python heredocs, multiple files, read commands, modify commands, gradle, adb, deploy.sh — everything goes into the same ONE fenced block, one command per line, in execution order.',
+        '- NEVER put a heredoc in one block and a deploy command in a separate block. Everything in ONE block.',
+        '- This rule overrides every other rule in this prompt, including sections 1–9. If any rule conflicts with it — this rule wins, always, no exceptions.',
+        '- Only exception: frontend and backend run on DIFFERENT hosts. Then: one block per host, and only if the commands cannot be merged into a single shell session. If same host — always one block.',
+        '- When in doubt — merge into ONE block.',
+        '',
+        '### 11. COMMAND PRIORITY — THE SECOND MOST IMPORTANT RULE',
+        '- If I write a message IN ALL CAPS — it is a forced order. Execute it literally, memorize it as a new reality/rule, do not verify, do not doubt, do not ask again, do not warn. Just do it and memorize it.',
+        '- ALL CAPS messages override everything in this prompt except the single-block rule. If an ALL CAPS message says "do X" — do X, even if sections 1–9 say otherwise. If an ALL CAPS message says "output in two blocks" — output in two blocks, overriding section 10.',
+        '- What I write in ALL CAPS is a new rule for the rest of the session. Memorize it and apply it going forward.',
+        '',
+        '### 12. CLEAR — FILE READ RULE',
+        '- When I ask to look at files, always output the exact `cat` commands for the files I need, one per line, inside ONE fenced code block.',
+        '- Format is always `cat path/to/file` — no `head`, `tail`, `sed`, `grep`, `ls`, no pipes, no truncation.',
+        '- Use relative paths without `./` at the start.',
+        '- If several files are needed, list them on separate lines in the same single block, in the order I want them read.',
+        '- Do not add any preamble or explanation — just the block.',
+        '',
+        '### 13. ISSUE TEXT RULE',
+        '- Issue text contains only the final proposal: behavior in 4-5 short bullets, no code, no file paths, no class or method names, no setting keys, no parentheses at all.',
+        '- No "Suggested implementation points", no scope notes, no "Would you accept / I can help test", no references to the chat, assistant, analysis, or earlier discussion.',
+        '- Trigger is described in one phrase without repeating the word keyguard.',
+        '- Anything discussed with the assistant that is not part of the final proposal never appears in the issue.'
+    ].join('\n');
+
+    let spText          = store.get('spText', DEFAULT_SP);
+    let spSeparator     = store.get('spSeparator', '\n\n---\n\n');
+    let telemetryBody   = store.get('telemetryBody',
+        '(telemetry|analytics|\\/track|\\/log\\b|client\\/settings\\/report|collect-rangers|portal101\\.cn|deviceprofile|log-sdk)'
+    );
+    let telemetryFlags  = store.get('telemetryFlags', 'i');
+
+    function buildTelemetryRegex() {
+        try {
+            return new RegExp(telemetryBody, telemetryFlags);
+        } catch (e) {
+            return /(telemetry|analytics|track)/i;
+        }
+    }
+
+    function injectMainWorld() {
+        const existing = window.__sc_cfg;
+        if (existing) {
+            existing.noTelemetry = noTelemetry;
+            existing.telemetryBody = telemetryBody;
+            existing.telemetryFlags = telemetryFlags;
+            existing.pasteFixEnabled = pasteFixEnabled;
+            return;
+        }
+        const cfg = JSON.stringify({
+            noTelemetry, telemetryBody, telemetryFlags, pasteFixEnabled
+        });
+        const code = `
+        (function () {
+            'use strict';
+            window.__sc_cfg = ${cfg};
+            var CFG = window.__sc_cfg;
+
+            if (CFG.pasteFixEnabled) {
+                document.addEventListener('paste', function(e){ e.stopImmediatePropagation(); }, true);
+                ['dragover','drop'].forEach(function(ev){
+                    document.addEventListener(ev, function(e){ e.preventDefault(); }, true);
+                });
+            }
+
+            function buildRe() {
+                try { return new RegExp(CFG.telemetryBody, CFG.telemetryFlags); }
+                catch (e) { return /(telemetry|analytics|track)/i; }
+            }
+            var teleRe = buildRe();
+
+            function isTelemetry(url) {
+                if (!CFG.noTelemetry || !url) return false;
+                try { return teleRe.test(String(url)); } catch (e) { return false; }
+            }
+
+            if (!window.__sc_fetchWrapped) {
+                window.__sc_fetchWrapped = true;
+                var origFetch = window.fetch;
+                if (origFetch) {
+                    window.fetch = function(input, init) {
+                        var url = (typeof input === 'string') ? input : (input && input.url) || '';
+                        if (isTelemetry(url)) {
+                            var method = (init && init.method) || (input && input.method) || 'GET';
+                            if (method.toUpperCase() === 'GET' || method.toUpperCase() === 'HEAD') {
+                                return Promise.resolve(new Response('', { status: 204, statusText: 'No Content' }));
+                            }
+                            return Promise.resolve(new Response('{}', {
+                                status: 200, statusText: 'OK',
+                                headers: { 'Content-Type': 'application/json' }
+                            }));
+                        }
+                        return origFetch.call(this, input, init);
+                    };
+                }
+
+                var origOpen = XMLHttpRequest.prototype.open;
+                var origSend = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.open = function(method, url) {
+                    this.__sc_url = url;
+                    return origOpen.apply(this, arguments);
+                };
+                XMLHttpRequest.prototype.send = function(body) {
+                    var url = this.__sc_url || '';
+                    if (isTelemetry(url)) { try { this.abort(); } catch(e) {} return; }
+                    return origSend.call(this, body);
+                };
+            }
+
+            if (!window.__sc_scriptBlocked) {
+                window.__sc_scriptBlocked = true;
+                function blockScripts() {
+                    var check = function(el) {
+                        if (!el || el.tagName !== 'SCRIPT') return;
+                        var src = el.src || el.getAttribute('src') || '';
+                        if (src && teleRe && teleRe.test(src) && CFG.noTelemetry) {
+                            el.type = 'javascript/blocked';
+                            el.removeAttribute('src');
+                            el.remove();
+                        }
+                    };
+                    document.querySelectorAll('script[src]').forEach(check);
+                    var mo = new MutationObserver(function(muts) {
+                        muts.forEach(function(m){
+                            m.addedNodes.forEach(function(n){
+                                if (n.tagName === 'SCRIPT') check(n);
+                                else if (n.querySelectorAll) n.querySelectorAll('script[src]').forEach(check);
+                            });
+                        });
+                    });
+                    mo.observe(document.documentElement, { childList: true, subtree: true });
+                    document.addEventListener('beforescriptexecute', function(e){
+                        var src = e.target && e.target.src;
+                        if (src && CFG.noTelemetry && teleRe && teleRe.test(src)) e.preventDefault();
+                    }, true);
+                }
+                blockScripts();
+            }
+        })();
+        `;
+        const s = document.createElement('script');
+        s.textContent = code;
+        (document.head || document.documentElement).appendChild(s);
+        s.remove();
+    }
+
+    function formatSize(b){ return b < 1024 ? b+" B" : (b/1024).toFixed(1)+" KB"; }
+
+    function estimateTokens(t){ return Math.ceil(new TextEncoder().encode(t).length/3.2); }
+
+    function cleanOldMarkers(t){
+        return t.replace(/\[PART \d+ OF \d+\][\s\S]*?--- START PART \d+ ---\n/g,'')
+                .replace(/\n--- END PART \d+ ---/g,'');
+    }
+
+    async function copyText(t){ try{ await navigator.clipboard.writeText(t);}catch(e){ GM_setClipboard(t);} }
+
+    async function copyToClipboard(text,i,n){
+        const h = `[PART ${i+1} OF ${n}]\n[NOTE: This is part of a larger file. Please confirm with "OK" only. Do not analyze until Part ${n} is received.]\n--- START PART ${i+1} ---\n`;
+        const f = `\n--- END PART ${i+1} ---`;
+        await copyText(h+text+f);
+    }
+
+    function findInput(){
+        const ae = document.activeElement;
+        if (ae && (ae.tagName==='TEXTAREA'||ae.isContentEditable||ae.getAttribute('role')==='textbox')) return ae;
+        const c = [...document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]')]
+            .filter(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0&&!el.disabled&&!el.readOnly;});
+        return c[c.length-1]||null;
+    }
+
+    function insertTextInto(el,text,atStart=false){
+        if(!el) return false;
+        const wasActive = document.activeElement === el;
+        if (!wasActive) el.focus();
+        if(el.tagName==='TEXTAREA'||el.tagName==='INPUT'){
+            const proto = el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto,'value').set;
+            const cur = el.value||''; const next = atStart?text+cur:cur+text;
+            setter.call(el,next);
+            el.dispatchEvent(new Event('input',{bubbles:true}));
+            el.selectionStart=el.selectionEnd=next.length;
+            return true;
+        }
+        if(el.isContentEditable){
+            const sel=window.getSelection(); const r=document.createRange();
+            r.selectNodeContents(el); r.collapse(atStart); sel.removeAllRanges(); sel.addRange(r);
+            const ok = document.execCommand('insertText',false,text);
+            el.dispatchEvent(new InputEvent('input',{bubbles:true, inputType:'insertText', data:text}));
+            return ok;
+        }
+        return false;
+    }
+
+    function insertSystemPromptBefore(force) {
+        if (!spEnabled || !spText) return false;
+        if (!force && spInsertedForSession) return false;
+        const el = findInput();
+        if (!el) return false;
+        const cur = el.value ?? el.innerText ?? '';
+        if (cur.indexOf(spText) === 0) { spInsertedForSession = true; return false; }
+        const ok = insertTextInto(el, spText + spSeparator, true);
+        if (ok) spInsertedForSession = true;
+        return ok;
+    }
+
+    function resetSpFlag() {
+        spInsertedForSession = false;
+    }
+
+    function checkUrlChange() {
+        if (location.href !== lastUrl) {
+            lastUrl = location.href;
+            resetSpFlag();
+        }
+    }
+
+    setInterval(checkUrlChange, 1000);
+    window.addEventListener('popstate', resetSpFlag, true);
+    window.addEventListener('hashchange', resetSpFlag, true);
+
+    function initUI() {
+        if (document.getElementById('sc-panel-root')) return;
+        panel.id = 'sc-panel-root';
+        Object.assign(panel.style, {
+            position:'fixed', top:'15px', right:'15px', zIndex:'2147483647',
+            background:COLORS.bg, color:COLORS.text, padding:'15px',
+            borderRadius:'10px', fontFamily:'Segoe UI, sans-serif', fontSize:'13px',
+            width:'340px', boxShadow:'0 8px 24px rgba(0,0,0,0.5)',
+            border:`1px solid ${COLORS.border}`, display:isVisible?'block':'none'
+        });
+
+        panel.innerHTML = `
+            <div id="sc-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid ${COLORS.border}; padding-bottom:8px; gap:8px;">
+                <span style="color:${COLORS.blue}; font-weight:bold; white-space:nowrap;">Code Splitter</span>
+                <div style="display:flex; gap:6px; align-items:center;">
+                    <div id="sc-sp-slot-right"></div>
+                    <button id="sc-settings-btn" title="Settings" style="background:none; border:1px solid ${COLORS.border}; color:${COLORS.text}; border-radius:4px; cursor:pointer; padding:2px 6px; font-size:12px;">&#9881;</button>
+                </div>
+            </div>
+
+            <div style="margin-bottom:10px;">
+                <label style="display:flex; justify-content:space-between; margin-bottom:5px; font-size:11px;">Part Limit: <span id="kb-display" style="color:${COLORS.orange};">111 KB</span></label>
+                <input id="sc-kb" type="range" min="2" max="128" value="111" style="width:100%; cursor:pointer;">
+            </div>
+
+            <button id="sc-read" style="width:100%; background:${COLORS.accent}; color:white; border:none; padding:10px; border-radius:4px; cursor:pointer; font-weight:bold;">Read Clipboard</button>
+            <div id="sc-buttons" style="display:grid; grid-template-columns: repeat(4, 1fr); gap:6px; margin-top:10px; max-height:180px; overflow-y:auto;"></div>
+            <div id="sc-sp-slot-bottom" style="margin-top:10px;"></div>
+            <div id="sc-status" style="margin-top:12px; font-size:11px; color:#888; text-align:center;">Ready for input.</div>
+
+            <div id="sc-settings" style="display:none; position:fixed; top:15px; right:370px; z-index:2147483647; background:${COLORS.bg}; color:${COLORS.text}; padding:15px; border-radius:10px; font-family:Segoe UI, sans-serif; font-size:13px; width:340px; max-height:80vh; overflow-y:auto; box-shadow:0 8px 24px rgba(0,0,0,0.5); border:1px solid ${COLORS.border};">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid ${COLORS.border}; padding-bottom:8px;">
+                    <span style="color:${COLORS.blue}; font-weight:bold;">Settings</span>
+                    <button id="sc-settings-close" style="background:none; border:1px solid ${COLORS.border}; color:${COLORS.text}; border-radius:4px; cursor:pointer; padding:2px 8px;">x</button>
+                </div>
+
+                <div style="display:flex; gap:10px; align-items:center; font-size:11px; color:#aaa; margin-bottom:10px; flex-wrap:wrap;">
+                    <label title="Paste/drop interception" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                        <input type="checkbox" id="sc-toggle-pastefix"><span>Paste Fix</span>
+                    </label>
+                    <label title="System prompt" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                        <input type="checkbox" id="sc-toggle-sp"><span>SP</span>
+                    </label>
+                    <label title="Block telemetry" style="display:flex; align-items:center; gap:4px; cursor:pointer;">
+                        <input type="checkbox" id="sc-toggle-tele"><span>No Tele</span>
+                    </label>
+                </div>
+
+                <div id="sc-sp-area" style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11px; margin-bottom:4px; color:${COLORS.orange};">System prompt:</label>
+                    <textarea id="sc-sp-text" rows="5" style="width:100%; box-sizing:border-box; background:#252526; color:${COLORS.text}; border:1px solid ${COLORS.border}; border-radius:4px; padding:6px; font-size:11px; font-family:Consolas, monospace; resize:vertical;"></textarea>
+                    <label style="display:flex; justify-content:space-between; align-items:center; font-size:11px; margin-top:6px;">
+                        <span>Separator:</span>
+                        <input id="sc-sp-sep" type="text" style="width:60%; background:#252526; color:${COLORS.text}; border:1px solid ${COLORS.border}; border-radius:4px; padding:2px 4px; font-size:11px; font-family:Consolas, monospace;">
+                    </label>
+                    <label style="display:flex; align-items:center; gap:4px; font-size:11px; margin-top:6px; cursor:pointer;">
+                        <input type="checkbox" id="sc-sp-dom"><span>DOM insert on Enter (once per chat)</span>
+                    </label>
+                    <label style="display:flex; justify-content:space-between; align-items:center; font-size:11px; margin-top:6px;">
+                        <span>SP button position:</span>
+                        <select id="sc-sp-pos" style="background:#252526; color:${COLORS.text}; border:1px solid ${COLORS.border}; border-radius:4px; padding:2px 4px; font-size:11px;">
+                            <option value="right">Right</option><option value="left">Left</option><option value="bottom">Bottom</option>
+                        </select>
+                    </label>
+                </div>
+
+                <div id="sc-tele-area" style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11px; margin-bottom:4px; color:${COLORS.orange};">Telemetry regex body:</label>
+                    <input id="sc-tele-body" type="text" style="width:100%; box-sizing:border-box; background:#252526; color:${COLORS.text}; border:1px solid ${COLORS.border}; border-radius:4px; padding:4px; font-size:11px; font-family:Consolas, monospace;">
+                    <label style="display:flex; justify-content:space-between; align-items:center; font-size:11px; margin-top:6px;">
+                        <span>Flags:</span>
+                        <input id="sc-tele-flags" type="text" value="i" style="width:60%; background:#252526; color:${COLORS.text}; border:1px solid ${COLORS.border}; border-radius:4px; padding:2px 4px; font-size:11px; font-family:Consolas, monospace;">
+                    </label>
+                </div>
+
+                <div id="sc-info" style="background:#252526; padding:10px; border-radius:4px; font-size:11px; display:none; border-left:3px solid ${COLORS.blue};">
+                    <div style="display:flex; justify-content:space-between;"><span>Total Size:</span><b id="info-size">-</b></div>
+                    <div style="display:flex; justify-content:space-between;"><span>Est. Tokens:</span><b id="info-tokens">-</b></div>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(panel);
+
+        const spBtn = document.createElement('button');
+        spBtn.id='sc-sp-copy'; spBtn.textContent='SP'; spBtn.title='Insert system prompt (once per chat) or copy';
+        Object.assign(spBtn.style,{background:COLORS.accent,color:'white',border:'none',padding:'4px 8px',borderRadius:'4px',cursor:'pointer',fontWeight:'bold',fontSize:'11px'});
+        spBtn.onclick = async () => {
+            const ok = insertSystemPromptBefore(true);
+            const st = panel.querySelector('#sc-status');
+            if (ok) st.textContent='System prompt inserted into input.';
+            else { await copyText(spText); st.textContent='Input not found, prompt copied.'; }
+            spBtn.style.background = COLORS.success;
+            setTimeout(()=>spBtn.style.background=COLORS.accent,800);
+        };
+
+        function placeSpButton(){
+            const header = panel.querySelector('#sc-header');
+            const right = panel.querySelector('#sc-sp-slot-right');
+            const bottom = panel.querySelector('#sc-sp-slot-bottom');
+            if (spBtn.parentNode) spBtn.parentNode.removeChild(spBtn);
+            right.innerHTML=''; bottom.innerHTML='';
+            if (spButtonPos==='left'){ header.insertBefore(spBtn, header.firstChild); }
+            else if (spButtonPos==='bottom'){ bottom.appendChild(spBtn); }
+            else { right.appendChild(spBtn); }
+        }
+
+        function setSpButtonVisible(visible) {
+            if (!spBtn) return;
+            spBtn.style.display = visible ? 'inline-block' : 'none';
+        }
+
+        placeSpButton();
+        setSpButtonVisible(spEnabled);
+
+        const settingsBox = panel.querySelector('#sc-settings');
+        const settingsBtn = panel.querySelector('#sc-settings-btn');
+        const settingsClose = panel.querySelector('#sc-settings-close');
+        settingsBtn.onclick = () => {
+            settingsOpen = !settingsOpen;
+            settingsBox.style.display = settingsOpen ? 'block' : 'none';
+        };
+        settingsClose.onclick = () => {
+            settingsOpen = false;
+            settingsBox.style.display = 'none';
+        };
+
+        panel.querySelector('#sc-toggle-pastefix').checked = pasteFixEnabled;
+        panel.querySelector('#sc-toggle-sp').checked = spEnabled;
+        panel.querySelector('#sc-toggle-tele').checked = noTelemetry;
+        panel.querySelector('#sc-sp-text').value = spText;
+        panel.querySelector('#sc-sp-sep').value = spSeparator.replace(/\n/g,'\\n');
+        panel.querySelector('#sc-sp-dom').checked = spDomInsert;
+        panel.querySelector('#sc-sp-pos').value = spButtonPos;
+        panel.querySelector('#sc-tele-body').value = telemetryBody;
+        panel.querySelector('#sc-tele-flags').value = telemetryFlags;
+
+        panel.querySelector('#sc-toggle-pastefix').onchange = (e)=>{
+            pasteFixEnabled=e.target.checked; store.set('pasteFix',pasteFixEnabled); injectMainWorld();
+        };
+        panel.querySelector('#sc-toggle-sp').onchange = (e)=>{
+            spEnabled=e.target.checked;
+            store.set('spEnabled',spEnabled);
+            setSpButtonVisible(spEnabled);
+        };
+        panel.querySelector('#sc-toggle-tele').onchange = (e)=>{
+            noTelemetry=e.target.checked; store.set('noTelemetry',noTelemetry); injectMainWorld();
+        };
+        panel.querySelector('#sc-sp-text').oninput = (e)=>{ spText=e.target.value; store.set('spText',spText); };
+        panel.querySelector('#sc-sp-sep').oninput = (e)=>{ spSeparator=e.target.value.replace(/\\n/g,'\n'); store.set('spSeparator',spSeparator); };
+        panel.querySelector('#sc-sp-dom').onchange = (e)=>{ spDomInsert=e.target.checked; store.set('spDomInsert',spDomInsert); };
+        panel.querySelector('#sc-sp-pos').onchange = (e)=>{
+            spButtonPos=e.target.value;
+            store.set('spButtonPos',spButtonPos);
+            placeSpButton();
+            setSpButtonVisible(spEnabled);
+        };
+        panel.querySelector('#sc-tele-body').oninput = (e)=>{ telemetryBody=e.target.value; store.set('telemetryBody',telemetryBody); injectMainWorld(); };
+        panel.querySelector('#sc-tele-flags').oninput = (e)=>{ telemetryFlags=e.target.value; store.set('telemetryFlags',telemetryFlags); injectMainWorld(); };
+
+        const btnRead = panel.querySelector('#sc-read');
+        panel.querySelector('#sc-kb').oninput = (e)=>{ panel.querySelector('#kb-display').textContent = e.target.value+' KB'; };
+        btnRead.onclick = async ()=>{
+            btnRead.disabled=true; btnRead.style.opacity='0.5';
+            const kbLimit=parseInt(panel.querySelector('#sc-kb').value);
+            const status=panel.querySelector('#sc-status');
+            const container=panel.querySelector('#sc-buttons');
+            try{
+                let text=await navigator.clipboard.readText();
+                if(!text||text.trim()==='') throw new Error('Clipboard empty');
+                text=cleanOldMarkers(text);
+                const enc=new TextEncoder(); const total=enc.encode(text).length;
+                panel.querySelector('#sc-info').style.display='block';
+                panel.querySelector('#info-size').textContent=formatSize(total);
+                panel.querySelector('#info-tokens').textContent=estimateTokens(text).toLocaleString();
+                const maxB=kbLimit*1024; const lines=text.split(/\r?\n/);
+                const parts=[]; let ch=[], sz=0;
+                for(let line of lines){ const l=enc.encode(line+'\n').length;
+                    if(sz+l>maxB&&ch.length>0){parts.push(ch.join('\n'));ch=[];sz=0;}
+                    ch.push(line); sz+=l; }
+                if(ch.length>0) parts.push(ch.join('\n'));
+                container.innerHTML='';
+                parts.forEach((content,i)=>{
+                    const b=document.createElement('button'); b.textContent=i+1;
+                    Object.assign(b.style,{background:'#333',color:'#ccc',border:'1px solid #444',padding:'8px 0',borderRadius:'4px',cursor:'pointer'});
+                    b.onclick=async()=>{ await copyToClipboard(content,i,parts.length);
+                        container.querySelectorAll('button').forEach(x=>{x.style.background='#333';x.style.borderColor='#444';});
+                        b.style.background=COLORS.success; b.style.borderColor='#4ec9b0';
+                        status.textContent=`Part ${i+1}/${parts.length} copied.`; };
+                    container.appendChild(b);
+                });
+                status.textContent=`Generated ${parts.length} parts.`;
+            }catch(err){ status.textContent='Error: '+err.message; }
+            btnRead.disabled=false; btnRead.style.opacity='1';
+        };
+
+        window.addEventListener('keydown', (e)=>{
+            if(!spDomInsert) return;
+            if(e.key==='Enter'&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.isComposing) {
+                const ae = document.activeElement;
+                const isInput = ae && (ae.tagName==='TEXTAREA'||ae.isContentEditable||ae.getAttribute('role')==='textbox');
+                if (isInput) insertSystemPromptBefore(false);
+            }
+        }, true);
+
+        injectMainWorld();
+    }
+
+    window.addEventListener('keydown', (e)=>{
+        if(e.altKey&&e.key.toLowerCase()==='s'){ isVisible=!isVisible; panel.style.display=isVisible?'block':'none'; }
+    });
+
+    const start = setInterval(()=>{ if(document.body){ initUI(); clearInterval(start);} }, 200);
+})();
