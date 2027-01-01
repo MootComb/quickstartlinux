@@ -29,6 +29,17 @@ GRUB_THEME_UNINSTALL=false
 QUICKSTART_REPO="https://github.com/MootComb/quickstartlinux"
 QUICKSTART_DIR="/tmp/quickstartlinux"
 
+# FIX: get hostname without external command
+get_hostname() {
+    if [[ -r /proc/sys/kernel/hostname ]]; then
+        cat /proc/sys/kernel/hostname
+    elif command_exists uname; then
+        uname -n
+    else
+        echo "localhost"
+    fi
+}
+
 # Check if a command exists
 command_exists() {
     command -v "$1" &>/dev/null
@@ -612,23 +623,18 @@ if [[ "$INSTALL_GNOME" == "true" || "$USE_GNOME" == "true" ]]; then
         if [[ -z "$ACTIVE_USER" || -z "$ACTIVE_UID" || -z "$ACTIVE_HOME" ]]; then
             echo -e "${RED}Warning: Could not determine active user. Skipping GNOME restore.${NC}"
         else
-            echo -e "${GREEN}Restoring GNOME settings for user: ${ACTIVE_USER} (UID ${ACTIVE_UID})${NC}"
+            # FIX: do not clone here — only register commands.
+            # Cloning will happen after user confirms installation.
+            echo -e "${GREEN}GNOME settings will be restored for user: ${ACTIVE_USER} (UID ${ACTIVE_UID})${NC}"
 
-            if ensure_quickstartlinux_cloned; then
-
-                # Replace DEVICE_NAME placeholder with real hostname before loading
-                if [[ -f "${QUICKSTART_DIR}/restore/dconf-settings.ini" ]]; then
-                    sed -i "s/DEVICE_NAME/$(hostname)/g" "${QUICKSTART_DIR}/restore/dconf-settings.ini"
-                fi
-
-                POST_COMMANDS+=("su - ${ACTIVE_USER} -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${ACTIVE_UID}/bus dconf load / < ${QUICKSTART_DIR}/restore/dconf-settings.ini'")
-                POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config && cp -a ${QUICKSTART_DIR}/restore/.config/gtk-3.0 ${ACTIVE_HOME}/.config/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/gtk-3.0")
-                POST_COMMANDS+=("if [[ -f ${ACTIVE_HOME}/.config/gtk-3.0/bookmarks ]]; then sed -i 's/USER/${ACTIVE_USER}/g' ${ACTIVE_HOME}/.config/gtk-3.0/bookmarks; fi")
-                POST_COMMANDS+=("cp -a ${QUICKSTART_DIR}/restore/.local ${ACTIVE_HOME}/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.local")
-                POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config/mozilla && cp -a ${QUICKSTART_DIR}/restore/.config/mozilla/. ${ACTIVE_HOME}/.config/mozilla/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/mozilla")
-            else
-                echo -e "${RED}Warning: quickstartlinux clone failed. Skipping GNOME restore.${NC}"
-            fi
+            POST_COMMANDS+=("ensure_quickstartlinux_cloned")
+            # FIX: hostname replacement without external hostname command
+            POST_COMMANDS+=("if [[ -f ${QUICKSTART_DIR}/restore/dconf-settings.ini ]]; then sed -i \"s/DEVICE_NAME/$(get_hostname)/g\" ${QUICKSTART_DIR}/restore/dconf-settings.ini; fi")
+            POST_COMMANDS+=("su - ${ACTIVE_USER} -c 'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${ACTIVE_UID}/bus dconf load / < ${QUICKSTART_DIR}/restore/dconf-settings.ini'")
+            POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config && cp -a ${QUICKSTART_DIR}/restore/.config/gtk-3.0 ${ACTIVE_HOME}/.config/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/gtk-3.0")
+            POST_COMMANDS+=("if [[ -f ${ACTIVE_HOME}/.config/gtk-3.0/bookmarks ]]; then sed -i 's/USER/${ACTIVE_USER}/g' ${ACTIVE_HOME}/.config/gtk-3.0/bookmarks; fi")
+            POST_COMMANDS+=("cp -a ${QUICKSTART_DIR}/restore/.local ${ACTIVE_HOME}/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.local")
+            POST_COMMANDS+=("mkdir -p ${ACTIVE_HOME}/.config/mozilla && cp -a ${QUICKSTART_DIR}/restore/.config/mozilla/. ${ACTIVE_HOME}/.config/mozilla/ && chown -R ${ACTIVE_USER}:${ACTIVE_USER} ${ACTIVE_HOME}/.config/mozilla")
         fi
     fi
 fi
@@ -645,25 +651,12 @@ if ask_question "Restore sudoers settings from quickstartlinux?" "Y"; then
     if [[ -z "$ACTIVE_USER" ]]; then
         echo -e "${RED}Warning: Could not determine active user. Skipping sudoers restore.${NC}"
     else
-        if ensure_quickstartlinux_cloned; then
+        # FIX: do not clone/check here — only register commands.
+        # Actual check will happen after user confirms installation.
+        echo -e "${GREEN}sudoers settings will be restored for user: ${ACTIVE_USER}${NC}"
 
-            SUDOERS_SRC="${QUICKSTART_DIR}/restore/etc/sudoers"
-
-            if [[ ! -f "$SUDOERS_SRC" ]]; then
-                echo -e "${YELLOW}sudoers: template not found (${SUDOERS_SRC}), skipping${NC}"
-            else
-                if grep -rqE "^[[:space:]]*${ACTIVE_USER}[[:space:]]" /etc/sudoers /etc/sudoers.d/ 2>/dev/null; then
-                    echo -e "${YELLOW}sudoers: rule for '${ACTIVE_USER}' already present, skipping${NC}"
-                else
-                    POST_COMMANDS+=("sed -i 's/USER/${ACTIVE_USER}/g' ${SUDOERS_SRC}")
-                    POST_COMMANDS+=("install -m 0440 -o root -g root ${SUDOERS_SRC} /etc/sudoers.d/${ACTIVE_USER}")
-                    POST_COMMANDS+=("visudo -cf /etc/sudoers.d/${ACTIVE_USER}")
-                fi
-            fi
-
-        else
-            echo -e "${RED}Warning: quickstartlinux clone failed. Skipping sudoers restore.${NC}"
-        fi
+        POST_COMMANDS+=("ensure_quickstartlinux_cloned")
+        POST_COMMANDS+=("SUDOERS_SRC=\"${QUICKSTART_DIR}/restore/etc/sudoers\"; if [[ ! -f \"\$SUDOERS_SRC\" ]]; then echo -e '${YELLOW}sudoers: template not found, skipping${NC}'; elif grep -rqE '^[[:space:]]*${ACTIVE_USER}[[:space:]]' /etc/sudoers /etc/sudoers.d/ 2>/dev/null; then echo -e '${YELLOW}sudoers: rule for ${ACTIVE_USER} already present, skipping${NC}'; else sed -i 's/USER/${ACTIVE_USER}/g' \"\$SUDOERS_SRC\"; install -m 0440 -o root -g root \"\$SUDOERS_SRC\" /etc/sudoers.d/${ACTIVE_USER}; visudo -cf /etc/sudoers.d/${ACTIVE_USER}; fi")
     fi
 fi
 
@@ -735,6 +728,7 @@ esac
 # GRUB theme selection
 if [[ "$BOOTLOADER" == "grub" ]]; then
 
+    # FIX: check installed theme without external commands (lightweight)
     if is_grub_theme_installed; then
         local_installed=$(get_installed_grub_theme)
         echo -e "${YELLOW}A GRUB theme appears to be already installed:${NC}"
@@ -749,62 +743,12 @@ if [[ "$BOOTLOADER" == "grub" ]]; then
     fi
 
     if [[ "$GRUB_THEME_UNINSTALL" != "true" ]]; then
-
-        if [[ ! -d "$GRUB_THEME_SRC" ]]; then
-            echo -e "${YELLOW}Cloning quickstartlinux to enumerate GRUB themes...${NC}"
-            ensure_quickstartlinux_cloned || echo -e "${RED}Clone failed — skipping GRUB theme step.${NC}"
-        fi
-
-        if [[ -d "$GRUB_THEME_SRC" ]]; then
-            mapfile -t AVAILABLE_THEMES < <(list_grub_themes "$GRUB_THEME_SRC")
-
-            if [[ ${#AVAILABLE_THEMES[@]} -eq 0 ]]; then
-                echo -e "${YELLOW}No themes found in ${GRUB_THEME_SRC} — skipping.${NC}"
-            else
-                if ask_question "Install a GRUB theme?" "Y"; then
-                    INSTALL_GRUB_THEME=true
-
-                    echo
-                    echo -e "${YELLOW}Available themes:${NC}"
-                    for i in "${!AVAILABLE_THEMES[@]}"; do
-                        printf '  %d) %s\n' "$((i+1))" "${AVAILABLE_THEMES[$i]}"
-                    done
-                    echo "  0) skip"
-                    echo
-
-                    if [[ "$USE_DEFAULTS" == "true" ]]; then
-                        THEME_CHOICE=1
-                        echo -e "${YELLOW}Choose theme [1-${#AVAILABLE_THEMES[@]}, default 1]: ${GREEN}1 (default)${NC}"
-                    else
-                        read -rp "$(echo -e "${YELLOW}Choose theme [1-${#AVAILABLE_THEMES[@]}, default 1]: ${NC}")" THEME_CHOICE
-                        THEME_CHOICE="${THEME_CHOICE:-1}"
-                    fi
-
-                    if [[ "$THEME_CHOICE" =~ ^[0-9]+$ ]] \
-                       && (( THEME_CHOICE >= 1 && THEME_CHOICE <= ${#AVAILABLE_THEMES[@]} )); then
-                        GRUB_THEME_SELECTED="${AVAILABLE_THEMES[$((THEME_CHOICE-1))]}"
-                        echo -e "${GREEN}Selected theme: ${GRUB_THEME_SELECTED}${NC}"
-
-                        echo
-                        echo -e "${YELLOW}Enter the title text for the GRUB menu:${NC}"
-                        echo -e "  (empty or spaces = default 'Bootloader')"
-
-                        if [[ "$USE_DEFAULTS" == "true" ]]; then
-                            GRUB_THEME_TITLE="Bootloader"
-                            echo -e "${YELLOW}Title: ${GREEN}Bootloader (default)${NC}"
-                        else
-                            read -rp "Title: " GRUB_THEME_TITLE
-                            if [[ -z "${GRUB_THEME_TITLE// /}" ]]; then
-                                GRUB_THEME_TITLE="Bootloader"
-                            fi
-                        fi
-                        echo -e "${GREEN}Title: ${GRUB_THEME_TITLE}${NC}"
-                    else
-                        echo -e "${YELLOW}Skipping theme install.${NC}"
-                        INSTALL_GRUB_THEME=false
-                    fi
-                fi
-            fi
+        # FIX: do not clone here — only register command after confirmation.
+        if ask_question "Install a GRUB theme?" "Y"; then
+            INSTALL_GRUB_THEME=true
+            GRUB_THEME_SELECTED="__DEFERRED__"
+            GRUB_THEME_TITLE="Bootloader"
+            echo -e "${GREEN}GRUB theme selection will be performed after confirmation.${NC}"
         fi
     fi
 fi
@@ -887,49 +831,8 @@ if ask_question "Do you want to install a virtual machine?" "N"; then
     esac
 fi
 
-# CPU and GPU detection
-if [[ "$INSTALL_FIRMWARE" == "true" ]]; then
-    echo
-    echo -e "${GREEN}Detecting CPU and GPU...${NC}"
-
-    PACMAN_PACKAGES+=(
-        pipewire pipewire-alsa pipewire-pulse wireplumber alsa-utils
-        sof-firmware alsa-ucm-conf v4l-utils bluez bluez-utils pciutils
-    )
-
-    CPU_VENDOR=$(grep -m1 'vendor_id' /proc/cpuinfo | awk '{print $3}')
-    GPU_INFO=$(lspci 2>/dev/null | grep -Ei 'vga|3d|display')
-
-    if [[ "$CPU_VENDOR" == "GenuineIntel" ]]; then
-        echo -e "${GREEN}Intel CPU detected. Adding Intel packages...${NC}"
-        PACMAN_PACKAGES+=(
-            mesa mesa-utils libva-intel-driver intel-media-driver
-            vulkan-intel
-        )
-    fi
-
-    if [[ "$CPU_VENDOR" == "AuthenticAMD" ]]; then
-        echo -e "${GREEN}AMD CPU detected. Adding AMD packages...${NC}"
-        PACMAN_PACKAGES+=(
-            mesa mesa-utils vulkan-radeon libva-mesa-driver
-        )
-    fi
-
-    if echo "$GPU_INFO" | grep -qi nvidia; then
-        echo -e "${GREEN}NVIDIA GPU detected. Adding NVIDIA packages...${NC}"
-        PACMAN_PACKAGES+=(
-            nvidia-utils nvidia-settings
-            vulkan-icd-loader libvdpau opencl-nvidia
-        )
-    fi
-
-    if echo "$GPU_INFO" | grep -qiE 'amd|ati|radeon'; then
-        echo -e "${GREEN}AMD GPU detected. Adding AMD GPU packages...${NC}"
-        PACMAN_PACKAGES+=(
-            mesa mesa-utils vulkan-radeon libva-mesa-driver
-        )
-    fi
-fi
+# FIX: CPU and GPU detection moved after confirmation
+# (no detection here — only summary)
 
 # Summary
 echo
@@ -975,14 +878,19 @@ fi
 if [[ "$GRUB_THEME_UNINSTALL" == "true" ]]; then
     echo -e "${YELLOW}GRUB theme:${NC} will be REMOVED"
 elif [[ "$INSTALL_GRUB_THEME" == "true" && -n "$GRUB_THEME_SELECTED" ]]; then
-    echo -e "${YELLOW}GRUB theme:${NC} ${GRUB_THEME_SELECTED}"
-    echo -e "  title: ${GRUB_THEME_TITLE}"
+    echo -e "${YELLOW}GRUB theme:${NC} will be selected and installed after confirmation"
 fi
 if [[ "$TUNE_GRUB" == "true" || "$FIX_GRUB_MENU" == "true" || "$INSTALL_GRUB_THEME" == "true" || "$GRUB_THEME_UNINSTALL" == "true" ]]; then
     echo -e "${YELLOW}GRUB regeneration:${NC} single run after all GRUB changes"
 fi
 if [[ "$CONFIGURE_ZRAM" == "true" ]]; then
     echo -e "${YELLOW}zram:${NC} enabled (config: /etc/systemd/zram-generator.conf)"
+fi
+if [[ "$INSTALL_FIRMWARE" == "true" ]]; then
+    echo -e "${YELLOW}Firmware/CPU/GPU detection:${NC} will be performed after confirmation"
+fi
+if [[ "$RESTORE_SUDOERS" == "true" ]]; then
+    echo -e "${YELLOW}sudoers restore:${NC} will be performed after confirmation"
 fi
 
 echo
@@ -991,6 +899,106 @@ CONFIRM="${CONFIRM:-Y}"
 if [[ ! "$CONFIRM" =~ ^[Yy]$ ]]; then
     echo -e "${RED}Aborted by user.${NC}"
     exit 0
+fi
+
+# FIX: === Now everything that was deferred happens here ===
+
+# FIX: CPU and GPU detection (deferred)
+if [[ "$INSTALL_FIRMWARE" == "true" ]]; then
+    echo
+    echo -e "${GREEN}Detecting CPU and GPU...${NC}"
+
+    PACMAN_PACKAGES+=(
+        pipewire pipewire-alsa pipewire-pulse wireplumber alsa-utils
+        sof-firmware alsa-ucm-conf v4l-utils bluez bluez-utils pciutils
+    )
+
+    CPU_VENDOR=$(grep -m1 'vendor_id' /proc/cpuinfo | awk '{print $3}')
+    GPU_INFO=$(lspci 2>/dev/null | grep -Ei 'vga|3d|display')
+
+    if [[ "$CPU_VENDOR" == "GenuineIntel" ]]; then
+        echo -e "${GREEN}Intel CPU detected. Adding Intel packages...${NC}"
+        PACMAN_PACKAGES+=(
+            mesa mesa-utils libva-intel-driver intel-media-driver
+            vulkan-intel
+        )
+    fi
+
+    if [[ "$CPU_VENDOR" == "AuthenticAMD" ]]; then
+        echo -e "${GREEN}AMD CPU detected. Adding AMD packages...${NC}"
+        PACMAN_PACKAGES+=(
+            mesa mesa-utils vulkan-radeon libva-mesa-driver
+        )
+    fi
+
+    if echo "$GPU_INFO" | grep -qi nvidia; then
+        echo -e "${GREEN}NVIDIA GPU detected. Adding NVIDIA packages...${NC}"
+        PACMAN_PACKAGES+=(
+            nvidia-utils nvidia-settings
+            vulkan-icd-loader libvdpau opencl-nvidia
+        )
+    fi
+
+    if echo "$GPU_INFO" | grep -qiE 'amd|ati|radeon'; then
+        echo -e "${GREEN}AMD GPU detected. Adding AMD GPU packages...${NC}"
+        PACMAN_PACKAGES+=(
+            mesa mesa-utils vulkan-radeon libva-mesa-driver
+        )
+    fi
+fi
+
+# FIX: GRUB theme selection (deferred)
+if [[ "$BOOTLOADER" == "grub" && "$INSTALL_GRUB_THEME" == "true" && "$GRUB_THEME_SELECTED" == "__DEFERRED__" ]]; then
+    ensure_quickstartlinux_cloned || echo -e "${RED}Clone failed — skipping GRUB theme step.${NC}"
+
+    if [[ -d "$GRUB_THEME_SRC" ]]; then
+        mapfile -t AVAILABLE_THEMES < <(list_grub_themes "$GRUB_THEME_SRC")
+
+        if [[ ${#AVAILABLE_THEMES[@]} -eq 0 ]]; then
+            echo -e "${YELLOW}No themes found in ${GRUB_THEME_SRC} — skipping.${NC}"
+            INSTALL_GRUB_THEME=false
+        else
+            echo
+            echo -e "${YELLOW}Available themes:${NC}"
+            for i in "${!AVAILABLE_THEMES[@]}"; do
+                printf '  %d) %s\n' "$((i+1))" "${AVAILABLE_THEMES[$i]}"
+            done
+            echo "  0) skip"
+            echo
+
+            if [[ "$USE_DEFAULTS" == "true" ]]; then
+                THEME_CHOICE=1
+                echo -e "${YELLOW}Choose theme [1-${#AVAILABLE_THEMES[@]}, default 1]: ${GREEN}1 (default)${NC}"
+            else
+                read -rp "$(echo -e "${YELLOW}Choose theme [1-${#AVAILABLE_THEMES[@]}, default 1]: ${NC}")" THEME_CHOICE
+                THEME_CHOICE="${THEME_CHOICE:-1}"
+            fi
+
+            if [[ "$THEME_CHOICE" =~ ^[0-9]+$ ]] \
+               && (( THEME_CHOICE >= 1 && THEME_CHOICE <= ${#AVAILABLE_THEMES[@]} )); then
+                GRUB_THEME_SELECTED="${AVAILABLE_THEMES[$((THEME_CHOICE-1))]}"
+                echo -e "${GREEN}Selected theme: ${GRUB_THEME_SELECTED}${NC}"
+
+                echo
+                echo -e "${YELLOW}Enter the title text for the GRUB menu:${NC}"
+                echo -e "  (empty or spaces = default 'Bootloader')"
+
+                if [[ "$USE_DEFAULTS" == "true" ]]; then
+                    GRUB_THEME_TITLE="Bootloader"
+                    echo -e "${YELLOW}Title: ${GREEN}Bootloader (default)${NC}"
+                else
+                    read -rp "Title: " GRUB_THEME_TITLE
+                    if [[ -z "${GRUB_THEME_TITLE// /}" ]]; then
+                        GRUB_THEME_TITLE="Bootloader"
+                    fi
+                fi
+                echo -e "${GREEN}Title: ${GRUB_THEME_TITLE}${NC}"
+            else
+                echo -e "${YELLOW}Skipping theme install.${NC}"
+                INSTALL_GRUB_THEME=false
+            fi
+        fi
+    fi
 fi
 
 # Install pacman packages
@@ -1029,7 +1037,7 @@ if [[ "$GRUB_THEME_UNINSTALL" == "true" ]]; then
     else
         echo -e "${RED}Warning: GRUB theme uninstall failed.${NC}"
     fi
-elif [[ "$INSTALL_GRUB_THEME" == "true" && -n "$GRUB_THEME_SELECTED" ]]; then
+elif [[ "$INSTALL_GRUB_THEME" == "true" && -n "$GRUB_THEME_SELECTED" && "$GRUB_THEME_SELECTED" != "__DEFERRED__" ]]; then
     if install_grub_theme "${GRUB_THEME_SRC}/${GRUB_THEME_SELECTED}" "$GRUB_THEME_TITLE"; then
         GRUB_CHANGED=true
     else
